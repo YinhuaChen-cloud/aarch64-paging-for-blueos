@@ -1016,20 +1016,23 @@ impl<T: Translation<A>, A: PagingAttributes> PageTableWithLevel<T, A> {
                 } else {
                     entry.set(PhysicalAddress(0), flags);
                 }
-            } else if chunk.is_block(level)
-                && let Some(mut subtable) = entry.subtable(translation, level)
-                && !flags.contains(A::VALID)
-            {
-                // There is a subtable but we can remove it. To avoid break-before-make violations
-                // this is only allowed if the new mapping is not valid, i.e. we are unmapping the
-                // memory.
-                entry.set(PhysicalAddress(0), flags);
+            } else if chunk.is_block(level) && !flags.contains(A::VALID) {
+                if let Some(mut subtable) = entry.subtable(translation, level) {
+                    // There is a subtable but we can remove it. To avoid break-before-make
+                    // violations this is only allowed if the new mapping is not valid, i.e. we
+                    // are unmapping the memory.
+                    entry.set(PhysicalAddress(0), flags);
 
-                // SAFETY: The subtable was created with the same translation by
-                // `PageTableWithLevel::new`, and is no longer referenced by this table. We don't
-                // reuse subtables so there must not be any other references to it.
-                unsafe {
-                    subtable.free(translation);
+                    // SAFETY: The subtable was created with the same translation by
+                    // `PageTableWithLevel::new`, and is no longer referenced by this table. We
+                    // don't reuse subtables so there must not be any other references to it.
+                    unsafe {
+                        subtable.free(translation);
+                    }
+                } else {
+                    let mut subtable =
+                        Self::split_entry(translation, &chunk, entry, level);
+                    subtable.map_range(translation, &chunk, pa, flags, constraints);
                 }
             } else {
                 let mut subtable = entry
@@ -1194,15 +1197,16 @@ impl<T: Translation<A>, A: PagingAttributes> PageTableWithLevel<T, A> {
         let mut all_empty = true;
         for entry in &mut table.entries {
             if let Some(mut subtable) = entry.subtable(translation, self.level)
-                && subtable.compact_subtables(translation)
             {
-                entry.set(PhysicalAddress(0), A::default());
+                if subtable.compact_subtables(translation) {
+                    entry.set(PhysicalAddress(0), A::default());
 
-                // SAFETY: The subtable was created with the same translation by
-                // `PageTableWithLevel::new`, and is no longer referenced by this table. We don't
-                // reuse subtables so there must not be any other references to it.
-                unsafe {
-                    subtable.free(translation);
+                    // SAFETY: The subtable was created with the same translation by
+                    // `PageTableWithLevel::new`, and is no longer referenced by this table. We don't
+                    // reuse subtables so there must not be any other references to it.
+                    unsafe {
+                        subtable.free(translation);
+                    }
                 }
             }
             if entry.bits() != 0 {
